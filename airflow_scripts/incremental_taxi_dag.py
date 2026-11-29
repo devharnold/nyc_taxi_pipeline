@@ -20,15 +20,11 @@ from src.fetch_data import (
 
 # aws config
 AWS_CONN_ID = "aws_default"
-S3_RAW_BUCKET = os.getenv("NYC_TAXI_BUCKET")
-DEST_BUCKET = os.getenv("DEST_BUCKET")
 S3_TARGET_PATH = os.getenv("S3_TARGET_PATH")
 GLUE_DATABASE = os.getenv("NYC_TAXI_GLUE_DATABASE")
-GLUE_CRAWLER_ROLE = os.getenv("NYC_TAXI_GLUE_CRAWLER_ROLE")
 EMR_EXECUTION_ROLE_ARN = os.getenv("EMR_EXECUTION_ROLE_ARN")
 EMR_LOGS_BUCKET = os.getenv("EMR_LOGS")
 S3_BUCKET = os.getenv("S3_BUCKET")
-
 EMR_RELEASE_LABEL = os.getenv("emr-6.7.0")
 EMR_APPLICATION_NAME = os.getenv("EMR_APPLICATION_NAME")
 
@@ -38,11 +34,8 @@ SPARK_SCRIPTS = {
 }
 
 required_configs = {
-    "NYC_TAXI_BUCKET": S3_RAW_BUCKET,
-    "DEST_BUCKET": DEST_BUCKET,
     "S3_TARGET_PATH": S3_TARGET_PATH,
     "NYC_TAXI_GLUE_DATABASE": GLUE_DATABASE,
-    "NYC_TAXI_GLUE_CRAWLER_ROLE": GLUE_CRAWLER_ROLE,
     "EMR_EXECUTION_ROLE_ARN": EMR_EXECUTION_ROLE_ARN,
     "S3_BUCKET": S3_BUCKET,
     "EMR_LOGS": EMR_LOGS_BUCKET,
@@ -64,10 +57,10 @@ if not S3_TARGET_PATH.startswith("s3://"):
 bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
 target_bucket = bucket_and_prefix.split("/", 1)[0]
 
-if target_bucket != S3_RAW_BUCKET:
+if target_bucket != S3_BUCKET:
     raise ValueError(
         f"S3_TARGET_PATH bucket '{target_bucket}' "
-        f"does not match NYC_TAXI_BUCKET '{S3_RAW_BUCKET}'."
+        f"does not match NYC_TAXI_BUCKET '{S3_BUCKET}'."
     )
 
 
@@ -84,29 +77,19 @@ DEFAULT_MONITORING_CONFIG = {
 LOOKBACK_MONTHS = 6
 localtz = pendulum.timezone("Africa/Nairobi")
 
-def get_s3_key(dataset: str) -> str:
-    # Build the S3 key for a raw historical dataset.
-    bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
-    _, separator, prefix = bucket_and_prefix.partition("/")
+def get_raw_s3_key(dataset: str) -> str:
+    config = get_dataset_config(dataset)
+    return f"raw/{config['s3_key'].lstrip('/')}"
 
-    dataset_key = get_dataset_config(dataset)["s3_key"]
-    if separator and prefix:
-        return f"{prefix}/{dataset_key}"
-
-    return dataset_key
-
-
-def get_raw_s3_uri(key: str) -> str:
-    # Return the raw dataset S3 URI
-    return f"s3://{S3_RAW_BUCKET}/{key}"
-
+def get_raw_s3_uri(dataset: str) -> str:
+    return f"s3://{S3_BUCKET}/raw/{get_raw_s3_key(dataset)}"
 
 def get_processed_s3_uri(dataset: str) -> str:
-    # Build a separate processed directory per dataset.
     config = get_dataset_config(dataset)
+
     return (
-        f"s3://{DEST_BUCKET}/"
-        f"processed/{config['taxi_type']}/"
+        f"s3://{S3_BUCKET}/processed/"
+        f"{config['taxi_type']}/"
         f"year={config['year']}/"
         f"month={config['month']:02d}/"
     )
@@ -148,10 +131,11 @@ with DAG(
         pending = []
 
         for dataset in available_datasets:
-            s3_key = get_s3_key(dataset)
+            s3_key = get_raw_s3_key(dataset)
             exists = s3_hook.check_for_key(
                 key=s3_key,
-                bucket_name=S3_RAW_BUCKET,
+                bucket_name=f"s3://{S3_BUCKET}/raw"
+                #bucket_name=S3_RAW_BUCKET,
             )
             if not exists:
                 pending.append(dataset)
@@ -171,7 +155,7 @@ with DAG(
 
         return {
             "filename": str(local_file),
-            "dest_key": get_s3_key(dataset),
+            "dest_key": get_raw_s3_key(dataset),
         }
 
     # Create EMR serverless Application
@@ -194,7 +178,7 @@ with DAG(
         # Build one EMR Serverless job configuration per dataset.
         configs = []
         for dataset in datasets:
-            input_uri = get_raw_s3_uri(get_s3_key(dataset))
+            input_uri = get_raw_s3_uri(get_raw_s3_key(dataset))
             output_uri = get_processed_s3_uri(dataset)
             entry_point = get_spark_entry_point(dataset)
             config = {
@@ -241,7 +225,8 @@ with DAG(
 
     upload_tasks = LocalFileSystemToS3Operator.partial(
         task_id="upload_taxi_data_to_s3",
-        dest_bucket=S3_RAW_BUCKET,
+        dest_bucket=f"s3://{S3_BUCKET}/raw",
+        #dest_bucket=S3_RAW_BUCKET,
         aws_conn_id=AWS_CONN_ID,
         replace=False,
     ).expand_kwargs(extracted_files)
@@ -278,15 +263,15 @@ with DAG(
         task_id="update_glue_catalog",
         config={
             "Name": "nyc-taxi-data-crawler",
-            "Role": GLUE_CRAWLER_ROLE,
+            "Role": "GlueCrawlerRole",
             "DatabaseName": GLUE_DATABASE,
             "Targets": {
                 "S3Targets": [
                     {
-                        "Path": f"s3://{DEST_BUCKET}/processed/yellow/"
+                        "Path": f"s3://{S3_BUCKET}/processed/yellow/"
                     },
                     {
-                        "Path": f"s3://{DEST_BUCKET}/processed/green/"
+                        "Path": f"s3://{S3_BUCKET}/processed/green/"
                     },
                 ]
             },

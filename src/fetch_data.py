@@ -34,7 +34,6 @@ def get_dataset_config(dataset: str) -> dict:
 
     if not 1 <= month <= 12:
         raise ValueError(f"Invalid month: {month}")
-
     filename = f"{taxi_type}_tripdata_{year}-{month:02d}.parquet"
 
     return {
@@ -71,7 +70,6 @@ def get_recent_available_datasets(lookback_months: int = 6,) -> list[str]:
     Checks the previous completed months for both
     yellow and green taxi data.
     """
-
     today = date.today()
     last_month = today.replace(day=1) - timedelta(days=1)
     available_datasets = []
@@ -85,7 +83,6 @@ def get_recent_available_datasets(lookback_months: int = 6,) -> list[str]:
             year -= 1
 
         for taxi_type in TAXI_TYPES:
-
             dataset = f"{taxi_type}_{year}_{month:02d}"
             config = get_dataset_config(dataset)
 
@@ -97,13 +94,10 @@ def get_recent_available_datasets(lookback_months: int = 6,) -> list[str]:
                 )
 
                 response.raise_for_status()
-
                 available_datasets.append(dataset)
-
                 print(f"Dataset available: {dataset}")
 
             except requests.HTTPError as error:
-
                 if error.response is not None and (
                     error.response.status_code == 404
                 ):
@@ -139,7 +133,6 @@ def extract_data(dataset: str) -> Path:
 
     # Download into a temporary file first
     temp_file = local_file.with_suffix(".parquet.tmp")
-
     try:
         with requests.get(
             source_url,

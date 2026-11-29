@@ -21,21 +21,13 @@ from src.fetch_data import (
 
 
 AWS_CONN_ID = "aws_default"
-
-S3_RAW_BUCKET = os.getenv("NYC_TAXI_BUCKET")
-DEST_BUCKET = os.getenv("DEST_BUCKET")
-S3_TARGET_PATH = os.getenv("S3_TARGET_PATH")
-
 GLUE_DATABASE = os.getenv("NYC_TAXI_GLUE_DATABASE")
-GLUE_CRAWLER_ROLE = os.getenv("NYC_TAXI_GLUE_CRAWLER_ROLE")
-
 EMR_EXECUTION_ROLE_ARN = os.getenv("EMR_EXECUTION_ROLE_ARN")
 EMR_LOGS_BUCKET = os.getenv("EMR_LOGS")
-
 S3_BUCKET = os.getenv("S3_BUCKET")
-
 EMR_RELEASE_LABEL = ("emr-6.7.0")
 EMR_APPLICATION_NAME = os.getenv("EMR_APPLICATION_NAME")
+S3_TARGET_PATH = os.getenv("S3_TARGET_PATH")
 
 START_YEAR = 2021
 END_YEAR = 2026
@@ -46,16 +38,35 @@ SPARK_SCRIPTS = {
     "green": "transform_green_data.py",
 }
 
-REQUIRED_CONFIG = {
-    "NYC_TAXI_BUCKET": S3_RAW_BUCKET,
-    "DEST_BUCKET": DEST_BUCKET,
+required_configs = {
     "S3_TARGET_PATH": S3_TARGET_PATH,
     "NYC_TAXI_GLUE_DATABASE": GLUE_DATABASE,
-    "NYC_TAXI_GLUE_CRAWLER_ROLE": GLUE_CRAWLER_ROLE,
     "EMR_EXECUTION_ROLE_ARN": EMR_EXECUTION_ROLE_ARN,
-    "EMR_LOGS": EMR_LOGS_BUCKET,
     "S3_BUCKET": S3_BUCKET,
+    "EMR_LOGS": EMR_LOGS_BUCKET,
 }
+
+for config_name, config_value in required_configs.items():
+    if not config_value:
+        raise ValueError(
+            f"{config_name} is not configured"
+        )
+
+
+if not S3_TARGET_PATH.startswith("s3://"):
+    raise ValueError(
+        "S3_TARGET_PATH must be a valid S3 URI."
+    )
+
+
+bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
+target_bucket = bucket_and_prefix.split("/", 1)[0]
+
+if target_bucket != S3_BUCKET:
+    raise ValueError(
+        f"S3_TARGET_PATH bucket '{target_bucket}' "
+        f"does not match NYC_TAXI_BUCKET '{S3_BUCKET}'."
+    )
 
 # Default Emr Config
 DEFAULT_MONITORING_CONFIG = {
@@ -68,28 +79,19 @@ DEFAULT_MONITORING_CONFIG = {
     }
 }
 
-missing_config = [
-    key for key, value in REQUIRED_CONFIG.items() if not value
-]
-
-if missing_config:
-    raise ValueError(
-        f"Missing required environment variables: {', '.join(missing_config)}"
-    )
-
 #s3 Helpers
 def get_raw_s3_key(dataset: str) -> str:
     config = get_dataset_config(dataset)
     return f"raw/{config['s3_key'].lstrip('/')}"
 
 def get_raw_s3_uri(dataset: str) -> str:
-    return f"s3://{S3_RAW_BUCKET}/{get_raw_s3_key(dataset)}"
+    return f"s3://{S3_BUCKET}/raw/{get_raw_s3_key(dataset)}"
 
 def get_processed_s3_uri(dataset: str) -> str:
     config = get_dataset_config(dataset)
 
     return (
-        f"s3://{DEST_BUCKET}/processed/"
+        f"s3://{S3_BUCKET}/processed/"
         f"{config['taxi_type']}/"
         f"year={config['year']}/"
         f"month={config['month']:02d}/"
@@ -131,7 +133,8 @@ with DAG(
             for dataset in datasets
             if not s3_hook.check_for_key(
                 key=get_raw_s3_key(dataset),
-                bucket_name=S3_RAW_BUCKET,
+                bucket_name=f"s3://{S3_BUCKET}/raw",
+                #bucket_name=S3_RAW_BUCKET
             )
         ]
 
@@ -190,7 +193,8 @@ with DAG(
     upload_tasks = LocalFileSystemToS3Operator.partial(
         task_id="upload_raw_files",
         aws_conn_id=AWS_CONN_ID,
-        dest_bucket= S3_RAW_BUCKET,
+        dest_bucket=f"s3://{S3_BUCKET}/raw"
+        #dest_bucket= S3_RAW_BUCKET,
     ).expand_kwargs(extracted_files)
 
     create_spark_app = EmrServerlessCreateApplicationOperator(
@@ -234,21 +238,15 @@ with DAG(
         aws_conn_id=AWS_CONN_ID,
         config={
             "Name": "nyc-taxi-historical-crawler",
-            "Role": GLUE_CRAWLER_ROLE,
+            "Role": "GlueCrawlerRole",
             "DatabaseName": GLUE_DATABASE,
             "Targets": {
                 "S3Targets": [
                     {
-                        "Path": (
-                            f"s3://{DEST_BUCKET}/"
-                            f"{S3_TARGET_PATH.strip('/')}/yellow/"
-                        )
+                        "Path": f"s3://{S3_BUCKET}/processed/yellow"
                     },
                     {
-                        "Path": (
-                            f"s3://{DEST_BUCKET}/"
-                            f"{S3_TARGET_PATH.strip('/')}/green/"
-                        )
+                        "Path": f"s3://{S3_BUCKET}/processed/green"
                     },
                 ]
             },
