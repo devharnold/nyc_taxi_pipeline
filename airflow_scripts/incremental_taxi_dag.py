@@ -25,7 +25,7 @@ GLUE_DATABASE = os.getenv("NYC_TAXI_GLUE_DATABASE")
 EMR_EXECUTION_ROLE_ARN = os.getenv("EMR_EXECUTION_ROLE_ARN")
 EMR_LOGS_BUCKET = os.getenv("EMR_LOGS")
 S3_BUCKET = os.getenv("S3_BUCKET")
-EMR_RELEASE_LABEL = os.getenv("emr-6.7.0")
+EMR_RELEASE_LABEL = "emr-6.7.0"
 EMR_APPLICATION_NAME = os.getenv("EMR_APPLICATION_NAME")
 
 SPARK_SCRIPTS = {
@@ -81,8 +81,10 @@ def get_raw_s3_key(dataset: str) -> str:
     config = get_dataset_config(dataset)
     return f"raw/{config['s3_key'].lstrip('/')}"
 
+
 def get_raw_s3_uri(dataset: str) -> str:
-    return f"s3://{S3_BUCKET}/raw/{get_raw_s3_key(dataset)}"
+    return f"s3://{S3_BUCKET}/{get_raw_s3_key(dataset)}"
+
 
 def get_processed_s3_uri(dataset: str) -> str:
     config = get_dataset_config(dataset)
@@ -93,6 +95,7 @@ def get_processed_s3_uri(dataset: str) -> str:
         f"year={config['year']}/"
         f"month={config['month']:02d}/"
     )
+
 
 def get_spark_entry_point(dataset: str) -> str:
     taxi_type = get_dataset_config(dataset)["taxi_type"]
@@ -134,7 +137,7 @@ with DAG(
             s3_key = get_raw_s3_key(dataset)
             exists = s3_hook.check_for_key(
                 key=s3_key,
-                bucket_name=f"s3://{S3_BUCKET}/raw"
+                bucket_name=S3_BUCKET
                 #bucket_name=S3_RAW_BUCKET,
             )
             if not exists:
@@ -178,7 +181,7 @@ with DAG(
         # Build one EMR Serverless job configuration per dataset.
         configs = []
         for dataset in datasets:
-            input_uri = get_raw_s3_uri(get_raw_s3_key(dataset))
+            input_uri = get_raw_s3_uri(dataset)
             output_uri = get_processed_s3_uri(dataset)
             entry_point = get_spark_entry_point(dataset)
             config = {
@@ -225,8 +228,7 @@ with DAG(
 
     upload_tasks = LocalFileSystemToS3Operator.partial(
         task_id="upload_taxi_data_to_s3",
-        dest_bucket=f"s3://{S3_BUCKET}/raw",
-        #dest_bucket=S3_RAW_BUCKET,
+        dest_bucket=S3_BUCKET,
         aws_conn_id=AWS_CONN_ID,
         replace=False,
     ).expand_kwargs(extracted_files)

@@ -21,11 +21,12 @@ from src.fetch_data import (
 
 
 AWS_CONN_ID = "aws_default"
+
 GLUE_DATABASE = os.getenv("NYC_TAXI_GLUE_DATABASE")
 EMR_EXECUTION_ROLE_ARN = os.getenv("EMR_EXECUTION_ROLE_ARN")
 EMR_LOGS_BUCKET = os.getenv("EMR_LOGS")
 S3_BUCKET = os.getenv("S3_BUCKET")
-EMR_RELEASE_LABEL = ("emr-6.7.0")
+EMR_RELEASE_LABEL = "emr-6.7.0"
 EMR_APPLICATION_NAME = os.getenv("EMR_APPLICATION_NAME")
 S3_TARGET_PATH = os.getenv("S3_TARGET_PATH")
 
@@ -38,54 +39,53 @@ SPARK_SCRIPTS = {
     "green": "transform_green_data.py",
 }
 
-required_configs = {
-    "S3_TARGET_PATH": S3_TARGET_PATH,
-    "NYC_TAXI_GLUE_DATABASE": GLUE_DATABASE,
-    "EMR_EXECUTION_ROLE_ARN": EMR_EXECUTION_ROLE_ARN,
-    "S3_BUCKET": S3_BUCKET,
-    "EMR_LOGS": EMR_LOGS_BUCKET,
-}
 
-for config_name, config_value in required_configs.items():
-    if not config_value:
+def validate_config():
+    required_configs = {
+        "S3_TARGET_PATH": S3_TARGET_PATH,
+        "NYC_TAXI_GLUE_DATABASE": GLUE_DATABASE,
+        "EMR_EXECUTION_ROLE_ARN": EMR_EXECUTION_ROLE_ARN,
+        "S3_BUCKET": S3_BUCKET,
+        "EMR_LOGS": EMR_LOGS_BUCKET,
+        "EMR_APPLICATION_NAME": EMR_APPLICATION_NAME,
+    }
+
+    for config_name, config_value in required_configs.items():
+        if not config_value:
+            raise ValueError(f"{config_name} is not configured")
+
+    if not S3_TARGET_PATH.startswith("s3://"):
+        raise ValueError("S3_TARGET_PATH must be a valid S3 URI.")
+
+    bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
+    target_bucket = bucket_and_prefix.split("/", 1)[0]
+
+    if target_bucket != S3_BUCKET:
         raise ValueError(
-            f"{config_name} is not configured"
+            f"S3_TARGET_PATH bucket '{target_bucket}' "
+            f"does not match S3_BUCKET '{S3_BUCKET}'."
         )
 
 
-if not S3_TARGET_PATH.startswith("s3://"):
-    raise ValueError(
-        "S3_TARGET_PATH must be a valid S3 URI."
-    )
-
-
-bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
-target_bucket = bucket_and_prefix.split("/", 1)[0]
-
-if target_bucket != S3_BUCKET:
-    raise ValueError(
-        f"S3_TARGET_PATH bucket '{target_bucket}' "
-        f"does not match NYC_TAXI_BUCKET '{S3_BUCKET}'."
-    )
-
-# Default Emr Config
-DEFAULT_MONITORING_CONFIG = {
-    "monitoringConfiguration": {
-        "s3MonitoringConfiguration": {
-            "logUri": (
-                f"s3://{EMR_LOGS_BUCKET.strip('/')}/logs/"
-            )
+def get_monitoring_config():
+    return {
+        "monitoringConfiguration": {
+            "s3MonitoringConfiguration": {
+                "logUri": f"s3://{EMR_LOGS_BUCKET.strip('/')}/logs/"
+            }
         }
     }
-}
 
-#s3 Helpers
+
+# S3 Helpers
 def get_raw_s3_key(dataset: str) -> str:
     config = get_dataset_config(dataset)
     return f"raw/{config['s3_key'].lstrip('/')}"
 
+
 def get_raw_s3_uri(dataset: str) -> str:
-    return f"s3://{S3_BUCKET}/raw/{get_raw_s3_key(dataset)}"
+    return f"s3://{S3_BUCKET}/{get_raw_s3_key(dataset)}"
+
 
 def get_processed_s3_uri(dataset: str) -> str:
     config = get_dataset_config(dataset)
@@ -96,6 +96,7 @@ def get_processed_s3_uri(dataset: str) -> str:
         f"year={config['year']}/"
         f"month={config['month']:02d}/"
     )
+
 
 def get_spark_entry_point(dataset: str) -> str:
     taxi_type = get_dataset_config(dataset)["taxi_type"]
@@ -117,44 +118,54 @@ with DAG(
         "retries": 3,
         "retry_delay": timedelta(minutes=3),
     },
-    tags=["nyc-taxi", "historical", "spark"],
+    tags=["nyc-taxi", "historical", "spark", "emr-serverless", "glue"],
 ) as dag:
+
+    # Discover datasets missing from S3
     @task
     def get_pending_datasets():
+        validate_config()
+
         datasets = generate_dataset_names(
             start_year=START_YEAR,
             end_year=END_YEAR,
             end_month=END_MONTH,
         )
+
         s3_hook = S3Hook(aws_conn_id=AWS_CONN_ID)
 
-        return [
+        pending = [
             dataset
             for dataset in datasets
             if not s3_hook.check_for_key(
                 key=get_raw_s3_key(dataset),
-                bucket_name=f"s3://{S3_BUCKET}/raw",
-                #bucket_name=S3_RAW_BUCKET
+                bucket_name=S3_BUCKET,
             )
         ]
 
+        print(f"Total historical datasets: {len(datasets)}")
+        print(f"Datasets pending ingestion: {len(pending)}")
+
+        return pending
+
+    # Extract individual datasets
     @task
-    def extract_datasets(datasets):
-        extracted_files = []
+    def extract_dataset(dataset: str):
+        filename = extract_data(dataset)
 
-        for dataset in datasets:
-            filename = extract_data(dataset)
+        print(f"Downloaded dataset: {dataset}")
+        print(f"Local file: {filename}")
 
-            extracted_files.append({
-                "filename": filename,
-                "dest_key": get_raw_s3_key(dataset),
-            })
+        return {
+            "filename": str(filename),
+            "dest_key": get_raw_s3_key(dataset),
+        }
 
-        return extracted_files
-
+    # Build Spark job configurations
     @task
-    def build_spark_configs(datasets, application_id):
+    def build_spark_configs(datasets: list, application_id: str):
         configs = []
+
         for dataset in datasets:
             input_uri = get_raw_s3_uri(dataset)
             output_uri = get_processed_s3_uri(dataset)
@@ -178,25 +189,40 @@ with DAG(
                             "--conf spark.executor.cores=1 "
                             "--conf spark.executor.memory=2g "
                             "--conf spark.driver.cores=1 "
-                            "--conf spark.driver.memory=2g"
+                            "--conf spark.driver.memory=2g "
+                            "--conf spark.executor.instances=1"
                         ),
                     }
                 },
-                "configuration_overrides": (DEFAULT_MONITORING_CONFIG),
+                "configuration_overrides": get_monitoring_config(),
                 "wait_for_completion": True,
             })
 
+            print(
+                f"Dataset: {dataset} | "
+                f"Input: {input_uri} | "
+                f"Output: {output_uri}"
+            )
+
         return configs
 
+    # Discover historical datasets
     pending_datasets = get_pending_datasets()
-    extracted_files = extract_datasets(pending_datasets)
+
+    # Extract datasets using dynamic task mapping
+    extracted_files = extract_dataset.expand(
+        dataset=pending_datasets
+    )
+
+    # Upload raw datasets to S3
     upload_tasks = LocalFileSystemToS3Operator.partial(
         task_id="upload_raw_files",
         aws_conn_id=AWS_CONN_ID,
-        dest_bucket=f"s3://{S3_BUCKET}/raw"
-        #dest_bucket= S3_RAW_BUCKET,
+        dest_bucket=S3_BUCKET,
+        replace=False,
     ).expand_kwargs(extracted_files)
 
+    # Create EMR Serverless application
     create_spark_app = EmrServerlessCreateApplicationOperator(
         task_id="create_spark_application",
         aws_conn_id=AWS_CONN_ID,
@@ -209,16 +235,19 @@ with DAG(
 
     application_id = create_spark_app.output
 
+    # Build Spark job configurations
     spark_configs = build_spark_configs(
         pending_datasets,
         application_id,
     )
 
+    # Submit dynamically mapped Spark jobs
     spark_tasks = EmrServerlessStartJobOperator.partial(
         task_id="run_spark_jobs",
         aws_conn_id=AWS_CONN_ID,
     ).expand_kwargs(spark_configs)
 
+    # Stop EMR Serverless application
     stop_spark_app = EmrServerlessStopApplicationOperator(
         task_id="stop_spark_application",
         aws_conn_id=AWS_CONN_ID,
@@ -226,6 +255,7 @@ with DAG(
         trigger_rule="all_done",
     )
 
+    # Delete EMR Serverless application
     delete_spark_app = EmrServerlessDeleteApplicationOperator(
         task_id="delete_spark_application",
         aws_conn_id=AWS_CONN_ID,
@@ -233,6 +263,7 @@ with DAG(
         trigger_rule="all_done",
     )
 
+    # Update Glue Data Catalog
     update_catalog = GlueCrawlerOperator(
         task_id="update_glue_catalog",
         aws_conn_id=AWS_CONN_ID,
@@ -243,23 +274,26 @@ with DAG(
             "Targets": {
                 "S3Targets": [
                     {
-                        "Path": f"s3://{S3_BUCKET}/processed/yellow"
+                        "Path": f"s3://{S3_BUCKET}/processed/yellow/"
                     },
                     {
-                        "Path": f"s3://{S3_BUCKET}/processed/green"
+                        "Path": f"s3://{S3_BUCKET}/processed/green/"
                     },
                 ]
             },
         },
     )
 
-    pending_datasets >> extracted_files
-    extracted_files >> upload_tasks
+    # Task dependencies
     upload_tasks >> create_spark_app
-    create_spark_app >> spark_configs
     upload_tasks >> spark_configs
+
+    create_spark_app >> spark_configs
+
     spark_configs >> spark_tasks
+
     spark_tasks >> stop_spark_app
     stop_spark_app >> delete_spark_app
+
     spark_tasks >> update_catalog
     delete_spark_app >> update_catalog
