@@ -3,7 +3,7 @@ import pendulum
 from datetime import timedelta
 
 from airflow.sdk import DAG, task
-from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFileSystemToS3Operator
+from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFilesystemToS3Operator
 from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOperator
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import (
@@ -12,6 +12,9 @@ from airflow.providers.amazon.aws.operators.emr import (
     EmrServerlessStopApplicationOperator,
     EmrServerlessDeleteApplicationOperator,
 )
+
+import sys
+sys.path.insert(0, "/opt/airflow/nyc_trip_data_pipeline")
 
 from src.fetch_data import (
     generate_dataset_names,
@@ -215,7 +218,7 @@ with DAG(
     )
 
     # Upload raw datasets to S3
-    upload_tasks = LocalFileSystemToS3Operator.partial(
+    upload_tasks = LocalFilesystemToS3Operator.partial(
         task_id="upload_raw_files",
         aws_conn_id=AWS_CONN_ID,
         dest_bucket=S3_BUCKET,
