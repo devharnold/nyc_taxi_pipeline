@@ -22,7 +22,7 @@ from src.fetch_data import (
 )
 
 # aws config
-AWS_CONN_ID = "aws_default"
+AWS_CONN_ID = os.getenv("AWS_CONN_ID")
 S3_TARGET_PATH = os.getenv("S3_TARGET_PATH")
 GLUE_DATABASE = os.getenv("NYC_TAXI_GLUE_DATABASE")
 EMR_EXECUTION_ROLE_ARN = os.getenv("EMR_EXECUTION_ROLE_ARN")
