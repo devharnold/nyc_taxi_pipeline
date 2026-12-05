@@ -3,7 +3,9 @@ import pendulum
 from datetime import timedelta
 
 from airflow.sdk import DAG, task
-from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFilesystemToS3Operator
+from airflow.providers.amazon.aws.transfers.local_to_s3 import (
+    LocalFilesystemToS3Operator,
+)
 from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOperator
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import (
@@ -14,6 +16,7 @@ from airflow.providers.amazon.aws.operators.emr import (
 )
 
 import sys
+
 sys.path.insert(0, "/opt/airflow/nyc_trip_data_pipeline")
 
 from src.fetch_data import (
@@ -83,7 +86,7 @@ def get_monitoring_config():
 # S3 Helpers
 def get_raw_s3_key(dataset: str) -> str:
     config = get_dataset_config(dataset)
-    return f"raw/{config['s3_key'].lstrip('/')}"
+    return config["s3_key"].lstrip("/")
 
 
 def get_raw_s3_uri(dataset: str) -> str:
@@ -123,7 +126,6 @@ with DAG(
     },
     tags=["nyc-taxi", "historical", "spark", "emr-serverless", "glue"],
 ) as dag:
-
     # Discover datasets missing from S3
     @task
     def get_pending_datasets():
@@ -173,39 +175,37 @@ with DAG(
             input_uri = get_raw_s3_uri(dataset)
             output_uri = get_processed_s3_uri(dataset)
 
-            configs.append({
-                "application_id": application_id,
-                "execution_role_arn": EMR_EXECUTION_ROLE_ARN,
-                "name": f"nyc-taxi-{dataset}",
-                "job_driver": {
-                    "sparkSubmit": {
-                        "entryPoint": get_spark_entry_point(dataset),
-                        "entryPointArguments": [
-                            "--dataset",
-                            dataset,
-                            "--input",
-                            input_uri,
-                            "--output",
-                            output_uri,
-                        ],
-                        "sparkSubmitParameters": (
-                            "--conf spark.executor.cores=1 "
-                            "--conf spark.executor.memory=2g "
-                            "--conf spark.driver.cores=1 "
-                            "--conf spark.driver.memory=2g "
-                            "--conf spark.executor.instances=1"
-                        ),
-                    }
-                },
-                "configuration_overrides": get_monitoring_config(),
-                "wait_for_completion": True,
-            })
-
-            print(
-                f"Dataset: {dataset} | "
-                f"Input: {input_uri} | "
-                f"Output: {output_uri}"
+            configs.append(
+                {
+                    "application_id": application_id,
+                    "execution_role_arn": EMR_EXECUTION_ROLE_ARN,
+                    "name": f"nyc-taxi-{dataset}",
+                    "job_driver": {
+                        "sparkSubmit": {
+                            "entryPoint": get_spark_entry_point(dataset),
+                            "entryPointArguments": [
+                                "--dataset",
+                                dataset,
+                                "--input",
+                                input_uri,
+                                "--output",
+                                output_uri,
+                            ],
+                            "sparkSubmitParameters": (
+                                "--conf spark.executor.cores=1 "
+                                "--conf spark.executor.memory=2g "
+                                "--conf spark.driver.cores=1 "
+                                "--conf spark.driver.memory=2g "
+                                "--conf spark.executor.instances=1"
+                            ),
+                        }
+                    },
+                    "configuration_overrides": get_monitoring_config(),
+                    "wait_for_completion": True,
+                }
             )
+
+            print(f"Dataset: {dataset} | Input: {input_uri} | Output: {output_uri}")
 
         return configs
 
@@ -213,9 +213,7 @@ with DAG(
     pending_datasets = get_pending_datasets()
 
     # Extract datasets using dynamic task mapping
-    extracted_files = extract_dataset.expand(
-        dataset=pending_datasets
-    )
+    extracted_files = extract_dataset.expand(dataset=pending_datasets)
 
     # Upload raw datasets to S3
     upload_tasks = LocalFilesystemToS3Operator.partial(
@@ -276,12 +274,8 @@ with DAG(
             "DatabaseName": GLUE_DATABASE,
             "Targets": {
                 "S3Targets": [
-                    {
-                        "Path": f"s3://{S3_BUCKET}/processed/yellow/"
-                    },
-                    {
-                        "Path": f"s3://{S3_BUCKET}/processed/green/"
-                    },
+                    {"Path": f"s3://{S3_BUCKET}/processed/yellow/"},
+                    {"Path": f"s3://{S3_BUCKET}/processed/green/"},
                 ]
             },
         },

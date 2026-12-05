@@ -2,7 +2,9 @@ import os
 import pendulum
 from datetime import timedelta
 from airflow.sdk import DAG, task
-from airflow.providers.amazon.aws.transfers.local_to_s3 import LocalFilesystemToS3Operator
+from airflow.providers.amazon.aws.transfers.local_to_s3 import (
+    LocalFilesystemToS3Operator,
+)
 from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOperator
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import (
@@ -13,6 +15,7 @@ from airflow.providers.amazon.aws.operators.emr import (
 )
 
 import sys
+
 sys.path.insert(0, "/opt/airflow/nyc_trip_data_pipeline")
 
 from src.fetch_data import (
@@ -46,15 +49,11 @@ required_configs = {
 
 for config_name, config_value in required_configs.items():
     if not config_value:
-        raise ValueError(
-            f"{config_name} is not configured"
-        )
+        raise ValueError(f"{config_name} is not configured")
 
 
 if not S3_TARGET_PATH.startswith("s3://"):
-    raise ValueError(
-        "S3_TARGET_PATH must be a valid S3 URI."
-    )
+    raise ValueError("S3_TARGET_PATH must be a valid S3 URI.")
 
 
 bucket_and_prefix = S3_TARGET_PATH[5:].strip("/")
@@ -71,18 +70,17 @@ if target_bucket != S3_BUCKET:
 DEFAULT_MONITORING_CONFIG = {
     "monitoringConfiguration": {
         "s3MonitoringConfiguration": {
-            "logUri": (
-                f"s3://{EMR_LOGS_BUCKET.strip('/')}/logs/"
-            )
+            "logUri": (f"s3://{EMR_LOGS_BUCKET.strip('/')}/logs/")
         }
     }
 }
 LOOKBACK_MONTHS = 6
 localtz = pendulum.timezone("Africa/Nairobi")
 
+
 def get_raw_s3_key(dataset: str) -> str:
     config = get_dataset_config(dataset)
-    return f"raw/{config['s3_key'].lstrip('/')}"
+    return config["s3_key"].lstrip("/")
 
 
 def get_raw_s3_uri(dataset: str) -> str:
@@ -140,15 +138,14 @@ with DAG(
             s3_key = get_raw_s3_key(dataset)
             exists = s3_hook.check_for_key(
                 key=s3_key,
-                bucket_name=S3_BUCKET
-                #bucket_name=S3_RAW_BUCKET,
+                bucket_name=S3_BUCKET,
+                # bucket_name=S3_RAW_BUCKET,
             )
             if not exists:
                 pending.append(dataset)
         print(f"Available datasets: {len(available_datasets)}")
         print(f"Datasets pending ingestion: {len(pending)}")
         return pending
-
 
     # Extract Datasets
     @task
@@ -193,7 +190,6 @@ with DAG(
                 "job_driver": {
                     "sparkSubmit": {
                         "entryPoint": entry_point,
-
                         "entryPointArguments": [
                             "--dataset",
                             dataset,
@@ -217,17 +213,12 @@ with DAG(
                 "wait_for_completion": True,
             }
             configs.append(config)
-            print(
-                f"Dataset: {dataset} | "
-                f"Entry point: {entry_point}"
-            )
+            print(f"Dataset: {dataset} | Entry point: {entry_point}")
         return configs
 
     # Dynamic Task Mapping
     pending_datasets = get_pending_datasets()
-    extracted_files = extract_dataset.expand(
-        dataset=pending_datasets
-    )
+    extracted_files = extract_dataset.expand(dataset=pending_datasets)
 
     upload_tasks = LocalFilesystemToS3Operator.partial(
         task_id="upload_taxi_data_to_s3",
@@ -246,7 +237,7 @@ with DAG(
         task_id="spark_transform_new_data",
         aws_conn_id=AWS_CONN_ID,
     ).expand_kwargs(spark_configs)
-    
+
     # Stop Emr Application
     stop_spark_app = EmrServerlessStopApplicationOperator(
         task_id="stop_spark_application",
@@ -272,12 +263,8 @@ with DAG(
             "DatabaseName": GLUE_DATABASE,
             "Targets": {
                 "S3Targets": [
-                    {
-                        "Path": f"s3://{S3_BUCKET}/processed/yellow/"
-                    },
-                    {
-                        "Path": f"s3://{S3_BUCKET}/processed/green/"
-                    },
+                    {"Path": f"s3://{S3_BUCKET}/processed/yellow/"},
+                    {"Path": f"s3://{S3_BUCKET}/processed/green/"},
                 ]
             },
         },
