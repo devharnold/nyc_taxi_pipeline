@@ -11,17 +11,19 @@ from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOpera
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import (
     EmrServerlessCreateApplicationOperator,
-    EmrServerlessStartApplicationOperator,
     EmrServerlessStartJobOperator,
     EmrServerlessStopApplicationOperator,
     EmrServerlessDeleteApplicationOperator,
 )
 
 # Resolve the project root relative to this DAG file.
-PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+#PROJECT_ROOT = str(Path(__file__).resolve().parent)
+#
+#if PROJECT_ROOT not in sys.path:
+#    sys.path.insert(0, PROJECT_ROOT)
 
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
+import sys
+sys.path.insert(0, "/opt/airflow/nyc_taxi_pipeline")
 
 from src.fetch_data import (
     generate_dataset_names,
@@ -141,13 +143,7 @@ with DAG(
         "retries": 3,
         "retry_delay": timedelta(minutes=3),
     },
-    tags=[
-        "nyc-taxi",
-        "historical",
-        "spark",
-        "emr-serverless",
-        "glue",
-    ],
+    tags=["nyc-taxi", "historical", "spark", "emr-serverless", "glue"],
 ) as dag:
 
     # 1. Generate all historical datasets
@@ -221,21 +217,12 @@ with DAG(
         aws_conn_id=AWS_CONN_ID,
         job_type="SPARK",
         release_label=EMR_RELEASE_LABEL,
-        config={
-            "name": EMR_APPLICATION_NAME,
-        },
+        config={"name": EMR_APPLICATION_NAME},
         # Retrying a create can leave orphaned applications behind.
         retries=0,
     )
 
     application_id = create_spark_app.output
-
-    start_spark_app = EmrServerlessStartApplicationOperator(
-        task_id="start_spark_application",
-        aws_conn_id=AWS_CONN_ID,
-        application_id=application_id,
-        wait_for_completion=True,
-    )
 
     # 6. Build Spark job configurations
     @task(trigger_rule="none_failed")
@@ -260,7 +247,7 @@ with DAG(
                 {
                     "application_id": application_id,
                     "execution_role_arn": EMR_EXECUTION_ROLE_ARN,
-                    "name": f"nyc-taxi-{dataset}",
+                    "name": f" -{dataset}",
                     "job_driver": {
                         "sparkSubmit": {
                             "entryPoint": get_spark_entry_point(dataset),
@@ -351,7 +338,7 @@ with DAG(
 
     # Spark config building waits for raw uploads and EMR startup.
     upload_tasks >> spark_configs
-    start_spark_app >> spark_configs
+    create_spark_app >> spark_configs
 
     # Submit dynamically mapped Spark jobs (defined once, after the configs exist).
     spark_tasks = EmrServerlessStartJobOperator.partial(

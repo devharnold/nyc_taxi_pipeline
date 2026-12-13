@@ -1,6 +1,7 @@
 import os
 import sys
 from datetime import timedelta
+from pathlib import Path
 
 import pendulum
 
@@ -10,13 +11,20 @@ from airflow.providers.amazon.aws.operators.glue_crawler import GlueCrawlerOpera
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.emr import (
     EmrServerlessCreateApplicationOperator,
-    EmrServerlessStartApplicationOperator,
+    #EmrServerlessStartApplicationOperator,
     EmrServerlessStartJobOperator,
     EmrServerlessStopApplicationOperator,
     EmrServerlessDeleteApplicationOperator,
 )
 
-sys.path.insert(0, "/opt/airflow/nyc_trip_data_pipeline")
+#sys.path.insert(0, "/opt/airflow/nyc_trip_data_pipeline")
+#PROJECT_ROOT = str(Path(__file__).resolve().parent)
+#
+#if PROJECT_ROOT not in sys.path:
+#    sys.path.insert(0, PROJECT_ROOT)
+
+import sys
+sys.path.insert(0, "/opt/airflow/nyc_taxi_pipeline")
 
 from src.fetch_data import (
     get_recent_available_datasets,
@@ -206,12 +214,12 @@ with DAG(
 
     application_id = create_spark_app.output
 
-    start_spark_app = EmrServerlessStartApplicationOperator(
-        task_id="start_spark_application",
-        aws_conn_id=AWS_CONN_ID,
-        application_id=application_id,
-        wait_for_completion=True,
-    )
+    #start_spark_app = EmrServerlessStartApplicationOperator(
+    #    task_id="start_spark_application",
+    #    aws_conn_id=AWS_CONN_ID,
+    #    application_id=application_id,
+    #    wait_for_completion=True,
+    #)
 
     # 6. Spark job configs
     @task(trigger_rule="none_failed")
@@ -319,7 +327,7 @@ with DAG(
 
     # Config building waits for raw uploads and for EMR to be started.
     upload_tasks >> spark_configs
-    start_spark_app >> spark_configs
+    create_spark_app >> spark_configs
 
     spark_tasks = EmrServerlessStartJobOperator.partial(
         task_id="spark_transform_new_data",
